@@ -1125,7 +1125,12 @@ class TelaAjustes extends StatelessWidget {
               Align(
                 alignment: Alignment.centerLeft,
                 child: Suave('Procurar atualização', () async {
-                  if (!await Atualizador.i.verificar()) e.aviso.value = 'Você já está com a versão mais nova.';
+                  final nova = await Atualizador.i.verificar();
+                  if (nova == null) {
+                    e.aviso.value = 'Não consegui procurar agora. Confira a internet.';
+                  } else if (!nova) {
+                    e.aviso.value = 'Você já está com a versão mais nova.';
+                  }
                 }),
               ),
             ],

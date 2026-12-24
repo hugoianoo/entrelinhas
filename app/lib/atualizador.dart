@@ -27,8 +27,9 @@ class Atualizador extends ChangeNotifier {
 
   bool get temNova => novaVersao != null && _link != null;
 
-  /// Pergunta ao GitHub qual é a última versão. Devolve true se houver uma mais nova.
-  Future<bool> verificar() async {
+  /// Pergunta ao GitHub qual é a última versão. Devolve true se houver uma mais nova
+  /// e null se não deu para perguntar (sem internet, por exemplo).
+  Future<bool?> verificar() async {
     if (!suportado) return false;
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
@@ -36,7 +37,7 @@ class Atualizador extends ChangeNotifier {
       req.headers.set('Accept', 'application/vnd.github+json');
       req.headers.set('User-Agent', 'entrelinhas-app');
       final res = await req.close();
-      if (res.statusCode != 200) return false;
+      if (res.statusCode != 200) return null;
       final j = jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
       final n = int.tryParse(j['tag_name'].toString().replaceAll(RegExp(r'\D'), '')) ?? 0;
       final nome = defaultTargetPlatform == TargetPlatform.android ? 'Entrelinhas.apk' : 'Entrelinhas-Setup.exe';
@@ -52,7 +53,7 @@ class Atualizador extends ChangeNotifier {
       notifyListeners();
       return temNova;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 

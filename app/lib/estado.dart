@@ -111,6 +111,7 @@ class Estado extends ChangeNotifier with WidgetsBindingObserver {
             : 'Para proteger o diário, crie uma senha ou digital nas configurações do celular.';
       } else if (await _auth.authenticate(localizedReason: 'Abra o seu diário', persistAcrossBackgrounding: true)) {
         trancado = false;
+        unawaited(Atualizador.i.verificar());
       }
     } catch (_) {
       erroBloqueio = 'Não consegui confirmar que é você. Tente de novo.';
