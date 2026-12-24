@@ -1,0 +1,137 @@
+# Gera uma versão nova do app a cada mudança enviada para o GitHub.
+# O app (Android e Windows) encontra essa versão e mostra o botão "Atualizar".
+name: Gerar versão
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/versao.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      # A mesma chave em toda versão, senão o Android não instala por cima.
+      - name: Chave de assinatura
+        env:
+          CHAVE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p ~/.android
+          echo "$CHAVE" | base64 -d > ~/.android/debug.keystore
+          test -s ~/.android/debug.keystore
+      - run: flutter pub get
+      - name: Gerar APK
+        run: >
+          flutter build apk --release --target-platform android-arm64
+          --build-name=1.0.${{ github.run_number }}
+          --build-number=${{ github.run_number }}
+          --dart-define=VERSAO=${{ github.run_number }}
+      - run: cp build/app/outputs/flutter-apk/app-release.apk Entrelinhas.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: app/Entrelinhas.apk
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test test/app_test.dart
+      - name: Gerar app do Windows
+        run: >
+          flutter build windows --release
+          --build-name=1.0.${{ github.run_number }}
+          --build-number=${{ github.run_number }}
+          --dart-define=VERSAO=${{ github.run_number }}
+      # Junta as bibliotecas da Microsoft, para funcionar em PC que não as tem.
+      - name: Bibliotecas do Visual C++
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw "CRT não encontrado" }
+          Copy-Item "$($crt.FullName)\*.dll" build\windows\x64\runner\Release\
+          Get-ChildItem build\windows\x64\runner\Release | Select-Object Name, Length
+      # Abre o app de verdade: tem de ficar de pé e criar o diário criptografado.
+      - name: Abrir o app
+        shell: pwsh
+        run: |
+          $p = Start-Process build\windows\x64\runner\Release\Entrelinhas.exe -PassThru
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$env:RUNNER_TEMP\tela.png")
+          if ($p.HasExited) { throw "O app fechou sozinho: $($p.ExitCode)" }
+          $d = Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA -Recurse -Directory -Filter diario -ErrorAction SilentlyContinue
+          if (-not $d) { throw "O diário não foi criado" }
+          $d.FullName
+          Stop-Process $p.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tela-windows
+          path: ${{ runner.temp }}/tela.png
+      - name: Gerar instalador
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DVersao=${{ github.run_number }}" instalador\entrelinhas.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falhou" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: app/saida/Entrelinhas-Setup.exe
+          if-no-files-found: error
+
+  publicar:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{android,windows}'
+          merge-multiple: true
+      - name: Publicar versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v${{ github.run_number }}"
+          Entrelinhas.apk Entrelinhas-Setup.exe
+          --repo "${{ github.repository }}"
+          --title "Versão ${{ github.run_number }}"
+          --notes "Gerada automaticamente."

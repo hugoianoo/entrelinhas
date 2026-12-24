@@ -1,0 +1,5 @@
+.DS_Store
+app/saida/
+# Só neste Mac: a versão do Mac e as anotações do projeto.
+mac/
+LISTA.md

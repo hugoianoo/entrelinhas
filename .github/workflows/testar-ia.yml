@@ -1,0 +1,24 @@
+# Teste da IA de verdade no Windows. Só roda quando alguém pede: baixa 3,4 GB.
+name: Testar a IA no Windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ia:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+      - name: Baixar os modelos e testar
+        working-directory: app
+        shell: bash
+        run: |
+          flutter pub get
+          LIB=$(dirname "$(find "$LOCALAPPDATA/Pub/Cache/hosted" -name 'sherpa-onnx-c-api.dll' | head -1)")
+          export PATH="$LIB:$PATH"
+          IA_PASTA="$RUNNER_TEMP/ia" flutter test test/ia_test.dart
