@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:audioplayers/audioplayers.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:local_auth/local_auth.dart';
@@ -13,6 +16,7 @@ import 'package:record/record.dart';
 import 'atualizador.dart';
 import 'baixador.dart';
 import 'cofre.dart';
+import 'copia.dart';
 import 'ia.dart';
 import 'lembretes.dart';
 import 'modelos.dart';
@@ -52,6 +56,7 @@ class Estado extends ChangeNotifier with WidgetsBindingObserver {
       baixador = Baixador(pastaIA ?? Directory('${base.path}/ia'))..addListener(_baixadorMudou);
       caderno = await cofre.ler();
       carregado = true;
+      if (!_teste) await _lerAjusteDaCopia();
     } catch (e) {
       erroFatal = e is ErroCofre ? e.texto : 'Não consegui abrir o diário. Nada foi apagado.';
       notifyListeners();
@@ -79,6 +84,7 @@ class Estado extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     _espera?.cancel();
     _espera = Timer(const Duration(milliseconds: 500), salvar);
+    copiaAutomatica();
   }
 
   Future<void> salvar() async {
@@ -112,6 +118,7 @@ class Estado extends ChangeNotifier with WidgetsBindingObserver {
       } else if (await _auth.authenticate(localizedReason: 'Abra o seu diário', persistAcrossBackgrounding: true)) {
         trancado = false;
         unawaited(Atualizador.i.verificar());
+        copiaAutomatica();
       }
     } catch (_) {
       erroBloqueio = 'Não consegui confirmar que é você. Tente de novo.';
@@ -561,6 +568,162 @@ class Estado extends ChangeNotifier with WidgetsBindingObserver {
       saida.add(f);
     }
     return saida;
+  }
+
+  // ---------- cópia de segurança ----------
+
+  AjusteCopia? copia;
+  bool copiando = false, recuperando = false;
+  Timer? _esperaCopia;
+  DateTime? _tentou;
+
+  Future<void> _lerAjusteDaCopia() async {
+    try {
+      final t = await Cofre.lerAjuste('copia');
+      if (t != null) copia = AjusteCopia.de(jsonDecode(t));
+    } catch (_) {
+      // Sem os ajustes o diário abre igual; só a cópia precisa ser ligada de novo.
+    }
+  }
+
+  Future<void> _guardarAjusteDaCopia() => Cofre.gravarAjuste('copia', jsonEncode(copia));
+
+  String _retrato() => sha256.convert(utf8.encode('${copia!.audios} ${jsonEncode(caderno)}')).toString();
+
+  /// Tamanho dos áudios, para mostrar ao lado da opção de incluí-los.
+  int get tamanhoAudios => caderno.registros.fold(0, (s, r) => s + (r.audio == null ? 0 : (r.duracao * 32000).round()));
+
+  /// Uma vez por dia, um minuto depois da última mudança.
+  void copiaAutomatica() {
+    final c = copia;
+    if (c == null || _teste) return;
+    if (!c.falhou && c.quando != null && DateTime.now().difference(c.quando!) < const Duration(hours: 20)) return;
+    // Se falhou (sem internet, por exemplo), espera uma hora antes de tentar de novo.
+    if (_tentou != null && DateTime.now().difference(_tentou!) < const Duration(hours: 1)) return;
+    _esperaCopia?.cancel();
+    _esperaCopia = Timer(const Duration(minutes: 1), () {
+      if (caderno.registros.isNotEmpty && !gravando && copia?.feita != _retrato()) fazerCopia(sozinha: true);
+    });
+  }
+
+  /// Escolhe o lugar e a senha. Devolve true se a primeira cópia ficou pronta.
+  Future<bool> ligarCopia(String senha) async {
+    final nome = 'Entrelinhas cópia ${chaveDia(DateTime.now())}.entrelinhas';
+    final String? onde;
+    if (Platform.isAndroid) {
+      onde = await _nativo.invokeMethod<String>('criarCopia', nome);
+    } else {
+      final p = await getDirectoryPath(confirmButtonText: 'Guardar a cópia aqui');
+      if (p == null) return false;
+      // Nunca por cima de uma cópia que já está lá.
+      var f = File('$p/$nome');
+      for (var n = 2; f.existsSync(); n++) {
+        f = File('$p/${nome.replaceFirst('.entrelinhas', ' ($n).entrelinhas')}');
+      }
+      onde = f.path;
+    }
+    if (onde == null) return false;
+    final sal = novoSal(), antes = copia;
+    copia = AjusteCopia(chave: await chaveDaSenha(senha, sal), sal: sal, onde: onde, nome: nome, audios: antes?.audios ?? true);
+    if (await fazerCopia()) return true;
+    // A cópia anterior continua valendo se a nova não deu certo.
+    copia = antes;
+    await _guardarAjusteDaCopia();
+    notifyListeners();
+    return false;
+  }
+
+  Future<bool> fazerCopia({bool sozinha = false}) async {
+    final c = copia;
+    if (c == null || copiando || recuperando) return false;
+    copiando = true;
+    _tentou = DateTime.now();
+    notifyListeners();
+    final f = File('${temporaria.path}/copia.entrelinhas');
+    try {
+      final retrato = _retrato();
+      final sha = await escreverCopia(
+        caderno: jsonEncode(caderno),
+        audios: [
+          if (c.audios)
+            for (final r in caderno.registros) ?r.audio,
+        ],
+        pastaAudios: cofre.audios.path,
+        chaveLocal: cofre.chave,
+        chave: c.chave,
+        sal: c.sal,
+        destino: f.path,
+      );
+      // Só vale depois de ler de volta e conferir que chegou inteira.
+      final String la;
+      if (Platform.isAndroid) {
+        la = (await _nativo.invokeMethod<String>('gravarCopia', {'onde': c.onde, 'arquivo': f.path}))!;
+      } else {
+        final novo = await f.copy('${c.onde}.novo');
+        la = (await sha256.bind(novo.openRead()).first).toString();
+        if (la == sha) await novo.rename(c.onde);
+      }
+      if (la != sha) throw const FileSystemException('cópia incompleta');
+      c
+        ..quando = DateTime.now()
+        ..feita = retrato
+        ..falhou = false;
+      return true;
+    } catch (_) {
+      c.falhou = true;
+      aviso.value = sozinha
+          ? 'A cópia de segurança de hoje não deu certo. Veja em Ajustes.'
+          : 'Não consegui fazer a cópia. Confira a internet e o espaço livre.';
+      return false;
+    } finally {
+      if (f.existsSync()) f.deleteSync();
+      copiando = false;
+      if (!_teste) await _guardarAjusteDaCopia().catchError((_) {});
+      notifyListeners();
+    }
+  }
+
+  void incluirAudiosNaCopia(bool v) {
+    copia!.audios = v;
+    unawaited(_guardarAjusteDaCopia());
+    notifyListeners();
+  }
+
+  /// Pede o arquivo da cópia. No Android ele vem do Drive para uma pasta temporária.
+  Future<String?> escolherCopia() async {
+    if (Platform.isAndroid) return _nativo.invokeMethod<String>('escolherCopia', '${temporaria.path}/recuperar.entrelinhas');
+    return (await openFile())?.path;
+  }
+
+  /// Junta a cópia ao diário e devolve a mensagem para mostrar.
+  Future<String> recuperar(String arquivo, String senha) async {
+    recuperando = true;
+    notifyListeners();
+    var novosAudios = <String>[];
+    try {
+      final (c, novos, inteira) = await lerCopia(arquivo, senha, pastaAudios: cofre.audios.path, chaveLocal: cofre.chave);
+      novosAudios = novos;
+      final n = juntar(caderno, c, (a) => File('${cofre.audios.path}/$a').existsSync());
+      await cofre.gravar(caderno);
+      // Áudio que veio na cópia mas não entrou em nenhum registro.
+      final usados = {for (final r in caderno.registros) r.audio};
+      novos.where((a) => !usados.contains(a)).forEach(cofre.apagarAudio);
+      if (!_teste) unawaited(_agendar());
+      _processar();
+      final quantos = n == 1 ? '1 registro voltou' : '$n registros voltaram';
+      return inteira ? 'Pronto: $quantos para o diário.' : '$quantos, mas a cópia estava incompleta e pode faltar algum áudio.';
+    } on ErroCofre catch (e) {
+      return e.texto;
+    } catch (_) {
+      final usados = {for (final r in caderno.registros) r.audio};
+      novosAudios.where((a) => !usados.contains(a)).forEach(cofre.apagarAudio);
+      return 'Não consegui recuperar a cópia. Nada do que está aqui foi apagado.';
+    } finally {
+      recuperando = false;
+      final f = File('${temporaria.path}/recuperar.entrelinhas');
+      if (f.existsSync()) f.deleteSync();
+      notifyListeners();
+    }
   }
 
   // ---------- lembretes ----------

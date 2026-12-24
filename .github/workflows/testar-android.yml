@@ -2,6 +2,11 @@
 name: Testar no Android simulado
 on:
   workflow_dispatch:
+    inputs:
+      ia:
+        description: Testar também a IA (baixa 3,4 GB, leva 40 min)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -33,10 +38,14 @@ jobs:
           arch: x86_64
           target: google_apis
           working-directory: app
-          script: ./test/android.sh
+          script: |
+            ./test/android.sh
+            adb uninstall com.hugo.entrelinhas
+            ./test/copia_android.sh
 
   # A IA de verdade dentro do Android: baixa 3,4 GB, transcreve e analisa.
   ia:
+    if: inputs.ia
     runs-on: ubuntu-latest
     defaults:
       run:

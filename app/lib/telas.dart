@@ -71,6 +71,7 @@ class _TelaHojeState extends State<TelaHoje> {
       titulo: 'Como foi o seu dia?',
       sub: dataLonga(DateTime.now()),
       filhos: [
+        if (e.caderno.registros.isNotEmpty && (e.copia == null || e.copia!.falhou)) const _AvisoCopia(),
         Cartao(
           filhos: [
             Wrap(
@@ -1034,10 +1035,11 @@ class TelaAjustes extends StatelessWidget {
               onChanged: (v) => e.mudarLembretes(() => cad.discreto = v),
             ),
             const Fraco(
-              'Tudo fica criptografado aqui. Não existe conta nem servidor, e quem atualiza o app não vê os seus registros. Se o app for apagado ou o aparelho se perder, o diário vai junto.',
+              'Tudo fica criptografado aqui. Não existe conta nem servidor, e quem atualiza o app não vê os seus registros. Se o aparelho se perder ou o app for apagado, o diário só volta com a cópia de segurança.',
             ),
           ],
         ),
+        const CartaoCopia(),
         Cartao(
           titulo: 'Lembretes',
           filhos: [
@@ -1138,4 +1140,180 @@ class TelaAjustes extends StatelessWidget {
       ],
     );
   }
+}
+
+// ---------- cópia de segurança ----------
+
+class _AvisoCopia extends StatefulWidget {
+  const _AvisoCopia();
+  @override
+  State<_AvisoCopia> createState() => _AvisoCopiaState();
+}
+
+class _AvisoCopiaState extends State<_AvisoCopia> {
+  static bool _depois = false;
+  @override
+  Widget build(BuildContext context) => _depois
+      ? const SizedBox.shrink()
+      : Cartao(
+          titulo: Estado.i.copia == null ? 'Seu diário ainda não tem cópia' : 'A última cópia não deu certo',
+          filhos: [
+            const Fraco('Sem ela, perder ou trocar o aparelho é perder o diário.'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Cheio('Proteger o diário', () => _abrir(context, const _PaginaCopia())),
+                Suave('Agora não', () => setState(() => _depois = true)),
+              ],
+            ),
+          ],
+        );
+}
+
+class _PaginaCopia extends StatelessWidget {
+  const _PaginaCopia();
+  @override
+  Widget build(BuildContext context) => _Interna((_) => const Pagina(titulo: 'Proteger o diário', filhos: [CartaoCopia()]));
+}
+
+class CartaoCopia extends StatelessWidget {
+  const CartaoCopia({super.key});
+
+  Future<void> _ligar(BuildContext context) async {
+    final senha = await showDialog<String>(context: context, barrierDismissible: false, builder: (_) => const PedirSenha(nova: true));
+    if (senha == null) return;
+    try {
+      if (await Estado.i.ligarCopia(senha)) Estado.i.aviso.value = 'Pronto: a cópia está guardada e foi conferida.';
+    } catch (_) {
+      Estado.i.aviso.value = 'Não consegui guardar nesse lugar. Escolha outro.';
+    }
+  }
+
+  Future<void> _recuperar(BuildContext context) async {
+    final e = Estado.i;
+    try {
+      final f = await e.escolherCopia();
+      if (f == null || !context.mounted) return;
+      final senha = await showDialog<String>(context: context, barrierDismissible: false, builder: (_) => const PedirSenha(nova: false));
+      if (senha != null) e.aviso.value = await e.recuperar(f, senha);
+    } catch (_) {
+      e.aviso.value = 'Não consegui abrir esse arquivo. Confira a internet.';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Estado.i, k = e.copia, ocupado = e.copiando || e.recuperando;
+    final mb = e.tamanhoAudios / 1e6;
+    return Cartao(
+      titulo: 'Cópia de segurança',
+      filhos: [
+        if (k == null)
+          Text(
+            Platform.isAndroid
+                ? 'Guarde uma cópia no seu Google Drive. Ela vai trancada com uma senha que só você sabe.'
+                : 'Guarde uma cópia numa pasta do OneDrive ou do Google Drive. Ela vai trancada com uma senha que só você sabe.',
+          )
+        else ...[
+          Text(k.falhou ? 'A última tentativa não deu certo.' : 'Última cópia: ${dataCurta(k.quando!)}, às ${horaDe(k.quando!)}.'),
+          const Fraco('Quando você usa o app, ela se atualiza sozinha uma vez por dia.'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Incluir os áudios'),
+            subtitle: Text(mb < 1 ? 'Sem eles, só os textos são guardados' : 'Cerca de ${mb.round()} MB a cada cópia'),
+            value: k.audios,
+            onChanged: ocupado ? null : e.incluirAudiosNaCopia,
+          ),
+        ],
+        if (ocupado)
+          Fraco(e.copiando ? 'Fazendo a cópia… deixe o app aberto.' : 'Recuperando o diário… deixe o app aberto.')
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (k == null)
+                Cheio('Criar a cópia', () => _ligar(context), icone: Icons.cloud_upload_outlined)
+              else ...[
+                Cheio('Fazer cópia agora', () async {
+                  if (await e.fazerCopia()) e.aviso.value = 'Pronto: a cópia está guardada e foi conferida.';
+                }, icone: Icons.cloud_upload_outlined),
+                Suave('Trocar senha ou lugar', () => _ligar(context)),
+              ],
+              Suave('Recuperar uma cópia', () => _recuperar(context)),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class PedirSenha extends StatefulWidget {
+  const PedirSenha({super.key, required this.nova});
+  final bool nova;
+  @override
+  State<PedirSenha> createState() => _PedirSenhaState();
+}
+
+class _PedirSenhaState extends State<PedirSenha> {
+  final _a = TextEditingController(), _b = TextEditingController();
+  bool _ver = false;
+  String? _erro;
+  @override
+  void dispose() {
+    _a.dispose();
+    _b.dispose();
+    super.dispose();
+  }
+
+  void _pronto() {
+    final s = _a.text.trim();
+    if (widget.nova && s.length < 8) return setState(() => _erro = 'Use pelo menos 8 letras ou números.');
+    if (widget.nova && s != _b.text.trim()) return setState(() => _erro = 'As duas senhas estão diferentes.');
+    if (s.isNotEmpty) Navigator.pop(context, s);
+  }
+
+  Widget _campo(TextEditingController c, String dica) => TextField(
+    controller: c,
+    obscureText: !_ver,
+    enableSuggestions: false,
+    autocorrect: false,
+    onSubmitted: (_) => _pronto(),
+    decoration: InputDecoration(hintText: dica),
+  );
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: Text(widget.nova ? 'Crie a senha da cópia' : 'Senha da cópia'),
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 12,
+      children: [
+        if (widget.nova)
+          Text(
+            'Anote em um lugar seguro. Se esquecer, ninguém consegue abrir a cópia.\n\n'
+            '${Platform.isAndroid ? 'Depois, escolha o Google Drive como lugar.' : 'Depois, escolha uma pasta do OneDrive ou do Google Drive.'}',
+          )
+        else
+          const Text('O que está na cópia será juntado ao diário. Nada do que já está aqui será apagado.'),
+        _campo(_a, 'Senha'),
+        if (widget.nova) _campo(_b, 'Repita a senha'),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Mostrar'),
+          value: _ver,
+          onChanged: (v) => setState(() => _ver = v!),
+        ),
+        if (_erro != null) Text(_erro!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ],
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar')),
+      FilledButton(onPressed: _pronto, child: Text(widget.nova ? 'Escolher o lugar' : 'Recuperar')),
+    ],
+  );
 }

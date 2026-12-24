@@ -15,6 +15,13 @@ class ErroCofre implements Exception {
   String toString() => texto;
 }
 
+Future<Uint8List> fecharDados(List<int> dados, List<int> chave) async =>
+    Uint8List.fromList((await AesGcm.with256bits().encrypt(dados, secretKey: SecretKey(chave))).concatenation());
+
+Future<Uint8List> abrirDados(List<int> dados, List<int> chave) async => Uint8List.fromList(
+  await AesGcm.with256bits().decrypt(SecretBox.fromConcatenation(dados, nonceLength: 12, macLength: 16), secretKey: SecretKey(chave)),
+);
+
 /// Guarda tudo criptografado (AES-GCM). A chave fica no cofre do próprio sistema
 /// (Keystore no Android, credenciais do usuário no Windows) e nunca sai do aparelho.
 class Cofre {
@@ -38,7 +45,7 @@ class Cofre {
 
   static Future<List<int>> _buscarChave(bool temDados) async {
     // resetOnError desligado: um erro de leitura nunca pode apagar a chave.
-    const guarda = FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: false));
+    const guarda = _guarda;
     const nome = 'chave-do-caderno';
     final String? atual;
     try {
@@ -54,17 +61,18 @@ class Cofre {
     return nova;
   }
 
-  static Future<Uint8List> _fechar(List<int> dados, List<int> chave) async =>
-      Uint8List.fromList((await AesGcm.with256bits().encrypt(dados, secretKey: SecretKey(chave))).concatenation());
+  /// Só para a cópia de segurança, que precisa abrir e fechar os áudios.
+  List<int> get chave => _chave;
 
-  static Future<Uint8List> _abrir(List<int> dados, List<int> chave) async => Uint8List.fromList(
-    await AesGcm.with256bits().decrypt(SecretBox.fromConcatenation(dados, nonceLength: 12, macLength: 16), secretKey: SecretKey(chave)),
-  );
+  // Ajustes da cópia de segurança, junto da chave no cofre do sistema.
+  static const _guarda = FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: false));
+  static Future<String?> lerAjuste(String nome) => _guarda.read(key: nome);
+  static Future<void> gravarAjuste(String nome, String valor) => _guarda.write(key: nome, value: valor);
 
   Future<Caderno> ler() async {
     if (!_arquivo.existsSync()) return Caderno();
     try {
-      return Caderno.de(jsonDecode(utf8.decode(await _abrir(await _arquivo.readAsBytes(), _chave))));
+      return Caderno.de(jsonDecode(utf8.decode(await abrirDados(await _arquivo.readAsBytes(), _chave))));
     } catch (_) {
       throw ErroCofre('O diário existe, mas não consegui abrir. Nada foi apagado.');
     }
@@ -77,7 +85,7 @@ class Cofre {
     final texto = jsonEncode(c);
     return _fila = (_fila ?? Future.value()).catchError((_) {}).then((_) async {
       final novo = File('${_arquivo.path}.novo');
-      await novo.writeAsBytes(await _fechar(utf8.encode(texto), _chave), flush: true);
+      await novo.writeAsBytes(await fecharDados(utf8.encode(texto), _chave), flush: true);
       if (_arquivo.existsSync()) await _arquivo.copy('${pasta.path}/caderno-anterior.enc');
       await novo.rename(_arquivo.path);
     });
@@ -85,14 +93,14 @@ class Cofre {
 
   Future<String> guardarAudio(String origem) async {
     final nome = '${novoId()}.enc', destino = '${audios.path}/$nome', chave = _chave;
-    await Isolate.run(() async => File(destino).writeAsBytesSync(await _fechar(File(origem).readAsBytesSync(), chave), flush: true));
+    await Isolate.run(() async => File(destino).writeAsBytesSync(await fecharDados(File(origem).readAsBytesSync(), chave), flush: true));
     return nome;
   }
 
   /// Copia o áudio aberto para um arquivo temporário. Quem chama apaga depois.
   Future<void> abrirAudio(String nome, String destino) {
     final origem = '${audios.path}/$nome', chave = _chave;
-    return Isolate.run(() async => File(destino).writeAsBytesSync(await _abrir(File(origem).readAsBytesSync(), chave), flush: true));
+    return Isolate.run(() async => File(destino).writeAsBytesSync(await abrirDados(File(origem).readAsBytesSync(), chave), flush: true));
   }
 
   void apagarAudio(String nome) {

@@ -5,6 +5,7 @@ import 'dart:ui' show ImageByteFormat;
 
 import 'package:entrelinhas/baixador.dart';
 import 'package:entrelinhas/cofre.dart';
+import 'package:entrelinhas/copia.dart';
 import 'package:entrelinhas/estado.dart';
 import 'package:entrelinhas/ia.dart';
 import 'package:entrelinhas/main.dart';
@@ -107,6 +108,60 @@ void main() {
     e.caderno.sessoes.clear();
   });
 
+  test('cópia: vai trancada, volta inteira em outro aparelho e não apaga nada', () async {
+    final a = await Cofre.abrir(Directory('${tmp.path}/a'), chaveDeTeste: List.filled(32, 1));
+    final b = await Cofre.abrir(Directory('${tmp.path}/b'), chaveDeTeste: List.filled(32, 2));
+    final som = File('${tmp.path}/som.wav')..writeAsBytesSync(wav(3));
+    final nome = await a.guardarAudio(som.path);
+    final velho = Caderno()
+      ..registros.addAll([Registro(id: 'r1', texto: 'segredo guardado', audio: nome, duracao: 3), Registro(id: 'r2', texto: 'só texto')])
+      ..habitos.add(Habito(id: 'velho', nome: 'Ler'))
+      ..sessoes.add(Sessao(audios: {'r1'}))
+      ..dias['2026-12-01'] = Dia(humor: 4, habitos: {'velho': true});
+    final sal = novoSal(), chave = await chaveDaSenha('senha da cópia', sal), arq = File('${tmp.path}/c.entrelinhas');
+    await escreverCopia(
+      caderno: jsonEncode(velho),
+      audios: [nome],
+      pastaAudios: a.audios.path,
+      chaveLocal: a.chave,
+      chave: chave,
+      sal: sal,
+      destino: arq.path,
+    );
+    final bytes = arq.readAsBytesSync();
+    expect(latin1.decode(bytes).contains('segredo'), false);
+
+    Future<(Caderno, List<String>, bool)> ler(File f, String s) => lerCopia(f.path, s, pastaAudios: b.audios.path, chaveLocal: b.chave);
+    await expectLater(ler(arq, 'senha errada'), throwsA(isA<ErroCofre>()));
+    await expectLater(ler(som, 'senha da cópia'), throwsA(isA<ErroCofre>()));
+    expect(b.audios.listSync(), isEmpty);
+
+    final (c, novos, inteira) = await ler(arq, ' senha da cópia ');
+    expect((inteira, novos.length), (true, 1));
+    final aqui = Caderno()
+      ..registros.add(Registro(id: 'r2', texto: 'daqui'))
+      ..habitos.add(Habito(id: 'novo', nome: 'ler'));
+    bool tem(String x) => File('${b.audios.path}/$x').existsSync();
+    expect(juntar(aqui, c, tem), 1);
+    expect(aqui.registros.firstWhere((r) => r.id == 'r2').texto, 'daqui');
+    expect(aqui.habitos.length, 1);
+    expect(aqui.dias['2026-12-01']!.habitos, {'novo': true});
+    await b.abrirAudio(nome, '${tmp.path}/volta.wav');
+    expect(File('${tmp.path}/volta.wav').readAsBytesSync(), som.readAsBytesSync());
+    expect(juntar(aqui, (await ler(arq, 'senha da cópia')).$1, tem), 0);
+
+    // Cópia cortada no meio: o texto volta, sem o áudio.
+    b.apagarAudio(nome);
+    final cortada = File('${tmp.path}/cortada')..writeAsBytesSync(bytes.sublist(0, bytes.length - 5000));
+    final (t, _, ok) = await ler(cortada, 'senha da cópia');
+    expect(ok, false);
+    final vazio = Caderno();
+    expect(juntar(vazio, t, tem), 2);
+    expect(vazio.registros.first.audio, null);
+    expect(vazio.registros.first.texto, 'segredo guardado');
+    expect(vazio.sessoes.single.audios, isEmpty);
+  });
+
   test('tamanho do download', () => expect(Baixador.tamanhoTexto, '3,4 GB'));
 
   Future<void> encher() async {
@@ -207,6 +262,13 @@ void main() {
           ('conferir', TelaConferir(e.caderno.sessoes.first)),
           ('escrever', const TelaEscrever(pergunta: 'Do que você sentiu falta hoje?')),
           ('calma', const TelaCalma()),
+          (
+            'copia',
+            const Scaffold(
+              body: Pagina(titulo: 'Proteger o diário', filhos: [CartaoCopia()]),
+            ),
+          ),
+          ('senha', const Scaffold(body: PedirSenha(nova: true))),
         ]) {
           await t.pumpWidget(app(w));
           await t.pump(const Duration(milliseconds: 400));
