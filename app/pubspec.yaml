@@ -54,6 +54,8 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  integration_test:
+    sdk: flutter
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
@@ -112,6 +114,8 @@ hooks:
       llamadart_native_backends:
         platforms:
           android-arm64:
+            backends: [cpu]
+          android-x64:
             backends: [cpu]
           windows-x64:
             backends: [cpu]

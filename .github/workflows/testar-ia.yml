@@ -19,7 +19,8 @@ jobs:
         shell: bash
         run: |
           flutter pub get
-          # As bibliotecas ficam ao lado do programa, como no app instalado.
-          DLL=$(find "$(cygpath -u "$LOCALAPPDATA")/Pub/Cache/hosted" -path '*x64/sherpa-onnx-c-api.dll' | head -1)
-          cp "$(dirname "$DLL")"/*.dll "$(cygpath -u "$FLUTTER_ROOT")/bin/cache/artifacts/engine/windows-x64/"
+          flutter build windows --release
+          # As mesmas bibliotecas do instalador, ao lado do programa, como no app instalado.
+          rm build/windows/x64/runner/Release/flutter_windows.dll
+          cp build/windows/x64/runner/Release/*.dll "$(cygpath -u "$FLUTTER_ROOT")/bin/cache/artifacts/engine/windows-x64/"
           IA_PASTA="$RUNNER_TEMP/ia" flutter test test/ia_test.dart
