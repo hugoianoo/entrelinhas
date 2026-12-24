@@ -72,6 +72,14 @@ class _TelaHojeState extends State<TelaHoje> {
       sub: dataLonga(DateTime.now()),
       filhos: [
         if (e.caderno.registros.isNotEmpty && (e.copia == null || e.copia!.falhou)) const _AvisoCopia(),
+        if (e.caderno.registros.isEmpty)
+          Cartao(
+            titulo: 'Já tem um diário no Entrelinhas?',
+            filhos: [
+              const Fraco('Traga ele para cá com a cópia de segurança.'),
+              Align(alignment: Alignment.centerLeft, child: Suave('Recuperar o meu diário', () => _abrir(context, const _PaginaCopia()))),
+            ],
+          ),
         Cartao(
           filhos: [
             Wrap(

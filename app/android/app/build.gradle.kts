@@ -16,7 +16,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.hugo.entrelinhas"
+        // Não mudar mais: outro nome vira outro app, com o diário vazio.
+        applicationId = "app.entrelinhas"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -34,10 +35,22 @@ android {
         packaging { jniLibs { excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**") } }
     }
 
+    signingConfigs {
+        System.getenv("CHAVE_ARQUIVO")?.let { arquivo ->
+            create("entrelinhas") {
+                storeFile = file(arquivo)
+                storePassword = System.getenv("CHAVE_SENHA")
+                keyAlias = "entrelinhas"
+                keyPassword = System.getenv("CHAVE_SENHA")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Mesma chave guardada no GitHub (ANDROID_KEYSTORE): sem ela a atualização não instala por cima.
-            signingConfig = signingConfigs.getByName("debug")
+            // Chave só do Entrelinhas, guardada no GitHub (ENTRELINHAS_CHAVE). Sem ela a atualização não instala por cima.
+            // Fora do GitHub usa a chave de teste do computador.
+            signingConfig = signingConfigs.getByName(if (System.getenv("CHAVE_ARQUIVO") != null) "entrelinhas" else "debug")
         }
     }
 }

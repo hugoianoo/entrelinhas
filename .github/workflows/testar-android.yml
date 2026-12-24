@@ -40,7 +40,7 @@ jobs:
           working-directory: app
           script: |
             ./test/android.sh
-            adb uninstall com.hugo.entrelinhas
+            adb uninstall app.entrelinhas
             ./test/copia_android.sh
 
   # A IA de verdade dentro do Android: baixa 3,4 GB, transcreve e analisa.

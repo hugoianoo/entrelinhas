@@ -35,19 +35,25 @@ jobs:
       # A mesma chave em toda versão, senão o Android não instala por cima.
       - name: Chave de assinatura
         env:
-          CHAVE: ${{ secrets.ANDROID_KEYSTORE }}
+          CHAVE: ${{ secrets.ENTRELINHAS_CHAVE }}
         run: |
-          mkdir -p ~/.android
-          echo "$CHAVE" | base64 -d > ~/.android/debug.keystore
-          test -s ~/.android/debug.keystore
+          echo "$CHAVE" | base64 -d > "$RUNNER_TEMP/entrelinhas.jks"
+          test -s "$RUNNER_TEMP/entrelinhas.jks"
       - run: flutter pub get
       - name: Gerar APK
+        env:
+          CHAVE_ARQUIVO: ${{ runner.temp }}/entrelinhas.jks
+          CHAVE_SENHA: ${{ secrets.ENTRELINHAS_SENHA }}
         run: >
           flutter build apk --release --target-platform android-arm64
           --build-name=1.0.${{ github.run_number }}
           --build-number=${{ github.run_number }}
           --dart-define=VERSAO=${{ github.run_number }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk Entrelinhas.apk
+      - name: Conferir a assinatura
+        run: |
+          $(ls -d $ANDROID_HOME/build-tools/* | tail -1)/apksigner verify --print-certs Entrelinhas.apk | tee assinatura.txt
+          grep -q "CN=Entrelinhas" assinatura.txt
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -117,6 +123,8 @@ jobs:
 
   publicar:
     needs: [android, windows]
+    # Em outro ramo, gera e confere, mas não publica.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
